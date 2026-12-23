@@ -10,8 +10,9 @@ already mounted. Outside Tern, Fabric's latest original renderers stay in use.
 
 ## Requirements
 
-- omp 19.2.1 or later, running directly in a Tern pane (not inside tmux, zellij or another
-  multiplexer). The extension and host must share the host's `@oh-my-pi/pi-tui` runtime.
+- omp 19.8.11 or later, running directly in a Tern pane (not inside tmux, zellij or another
+  multiplexer). The extension and host share the host's `@oh-my-pi/pi-tui` runtime: omp resolves
+  that import from its own bundle, so the version under `node_modules` here is types only.
 - Tern 0.9 or later.
 - omp-fabric installed. Without it the extension loads and does nothing.
 
@@ -187,6 +188,13 @@ bun test          # the view builder's behavior
 bun run typecheck # tsc --noEmit against the host packages' types
 omp -p hi -e ./index.ts --no-session --max-time 5
 ```
+
+## Troubleshooting
+
+- `omp plugin list` must list `tern-omp-fabric`. omp 19.8 drops a lockfile entry whose
+  `<omp plugins>/node_modules/tern-omp-fabric` is not a symlink, so a plugin-dependency reinstall
+  that removes the junction leaves every `fabric_exec` block generic with no warning in omp's
+  log beyond `skipping stale lockfile entry`. Run `omp plugin link .` again and restart omp.
 
 ## Uninstall
 
