@@ -78,12 +78,16 @@ describe("describeFabricCall", () => {
 		expect(span.t).toBe("Greps src for TODO markers and reports files.");
 	});
 
-	test("the program is its own fold, counted in its head", () => {
+	test("the program is its own bare-card fold, counted in its head", () => {
 		const program = unwrap(byKey(view, "program"), "program fold");
-		expect(program.kind).toBe("section");
-		expect(props(program).role).toBe("omp-fabric.program");
-		expect(props(program).collapsible).toBe(true);
-		expect(props(program).collapsed).toBe(true);
+		expect(program.kind).toBe("card");
+		expect(props(program)).toMatchObject({
+			role: "omp-fabric.program",
+			collapsible: true,
+			collapsed: true,
+			variant: "bare",
+			preview: "auto",
+		});
 		expect(joined(headSpans(program))).toBe("program · 12 lines");
 	});
 
@@ -109,8 +113,10 @@ describe("describeFabricCall", () => {
 		expect(props(unwrap(byKey(expanded, "program"), "program fold")).collapsed).toBe(true);
 	});
 
-	test("nothing in the body is a card", () => {
-		for (const node of view) expect(node.kind).not.toBe("card");
+	test("a body card is bare, with a preview", () => {
+		const cards = view.filter((node) => node.kind === "card");
+		expect(cards.length).toBeGreaterThan(0);
+		for (const card of cards) expect(props(card)).toMatchObject({ variant: "bare", preview: "auto" });
 	});
 
 	test("incomplete args with no code show composing…", () => {
@@ -138,7 +144,7 @@ describe("describeFabricResult", () => {
 
 	test("body: the program fold, the phase row, then each call with its output", () => {
 		// The read call has no fold: a file's own text is not output a person reads.
-		expect(kindList(view)).toEqual(["text", "section", "row", "text", "section", "text", "text", "text"]);
+		expect(kindList(view)).toEqual(["text", "card", "row", "text", "section", "text", "text", "text"]);
 		expect(withRole(view, "omp-fabric.call")).toHaveLength(3);
 		expect(withRole(view, "omp-fabric.output")).toHaveLength(1);
 		expect(props(unwrap(byKind(view, "row"), "phase row")).role).toBe("omp-fabric.phase");
@@ -184,7 +190,7 @@ describe("describeFabricResult", () => {
 			"running result view",
 		);
 		expect(joined(summary(running))).toEndWith("timeout 30s");
-		expect(kindList(running)).toEqual(["text", "section"]);
+		expect(kindList(running)).toEqual(["text", "card"]);
 	});
 });
 
@@ -226,6 +232,31 @@ describe("when a call shows its output", () => {
 		expect(ansi.kind).toBe("ansi");
 		expect(String(props(ansi).text).split("\n")).toEqual(["line 1", "line 2", "line 3", "line 4", "line 5", "line 6"]);
 		expect(props(ansi).preview).toBeUndefined();
+	});
+
+	test("a long output previews ten lines under a bare card", () => {
+		const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+		const view = render({ ...slowAudit, result: long });
+		const output = unwrap(byKey(view, "output:0"), "output fold");
+		expect(output.kind).toBe("card");
+		expect(props(output)).toMatchObject({ variant: "bare", preview: "auto", collapsed: true });
+		expect(joined(headSpans(output))).toBe("bash output · 30 lines");
+	});
+
+	test("an envelope with a structured output draws that output as a JSON tree", () => {
+		const view = render({
+			ref: "omp.bash",
+			tool: "bash",
+			success: true,
+			args: { command: "ls" },
+			result: { ok: true, output: { files: ["a.ts", "b.ts"] }, details: { exit: 0 } },
+			startedAt: 0,
+			endedAt: 10,
+		});
+		const fold = unwrap(byKey(view, "output:0"), "output fold");
+		const json = unwrap(byKind(fold.children(), "json"), "json tree");
+		expect(props(json)).toMatchObject({ value: { files: ["a.ts", "b.ts"] }, open: 1 });
+		expect(joined(headSpans(fold))).toBe("bash output · 1 item");
 	});
 
 	test("a fast call keeps its fold closed", () => {
@@ -468,9 +499,20 @@ describe("how a call's output is drawn", () => {
 		expect(files.map((file) => file.children?.length)).toEqual([1, 1, 1]);
 	});
 
-	test("a structured result is terminal text too, never the JSON viewer", () => {
-		const text = String(outputText({ ...slowAudit, result: { lines: 40, truncated: false } }));
-		expect(text).toContain('"lines": 40');
+	test("a structured result is a JSON tree, not terminal text", () => {
+		const view = unwrap(
+			describeFabricResult(
+				{ content: [], details: { ...fabricDetails, audits: [{ ...slowAudit, result: { lines: 40, truncated: false } }] } },
+				{ expanded: true },
+				fabricCallArgs,
+			),
+			"structured view",
+		);
+		const fold = unwrap(byKey(view, "output:0"), "output fold");
+		const json = unwrap(byKind(fold.children(), "json"), "json tree");
+		expect(props(json)).toMatchObject({ value: { lines: 40, truncated: false }, open: 1 });
+		expect(byKind(fold.children(), "ansi")).toBeUndefined();
+		expect(joined(headSpans(fold))).toBe("bash output · 2 items");
 	});
 
 	test("an envelope result shows only its output field", () => {
@@ -615,7 +657,7 @@ describe("an edit answers with a diff", () => {
 			"capped-details view",
 		);
 		// A prefix of a diff reads as the whole change: no block, and no marker either.
-		expect(kindList(view)).toEqual(["text", "section", "text"]);
+		expect(kindList(view)).toEqual(["text", "card", "text"]);
 		expect(byKey(view, "output:0")).toBeUndefined();
 		const spans = textSpans(unwrap(withRole(view, "omp-fabric.call")[0], "call line"));
 		// A relative path resolves against the directory omp runs in, so the whole line
@@ -842,7 +884,7 @@ describe("trace-only details", () => {
 			describeFabricResult({ content: [{ type: "text", text: OUTPUT_TEXT }] }, options, fabricCallArgs),
 			"no-details view",
 		);
-		expect(kindList(bare)).toEqual(["text", "section"]);
+		expect(kindList(bare)).toEqual(["text", "card"]);
 	});
 });
 

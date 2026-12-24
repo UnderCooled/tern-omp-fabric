@@ -356,6 +356,35 @@ function resultText(result: unknown): string | undefined {
 	return jsonSafe(result);
 }
 
+/**
+ * A call's result split for drawing: a string as text, a record or array as a
+ * JSON tree, an envelope's `output` in place of the envelope.
+ */
+function resultValue(result: unknown): { text?: string; value?: unknown } {
+	if (typeof result === "string") return { text: result };
+	if (isRecord(result)) {
+		const output = result.output;
+		if (typeof output === "string") return { text: output };
+		if (output !== undefined && output !== null) return { value: output };
+		return { value: result };
+	}
+	if (Array.isArray(result)) return { value: result };
+	return { text: jsonSafe(result) };
+}
+
+/** How many roots a JSON tree shows: an array's items, a record's keys. */
+function jsonCount(value: unknown): number {
+	if (Array.isArray(value)) return value.length;
+	if (isRecord(value)) return Object.keys(value).length;
+	return 1;
+}
+
+/** How tall a JSON tree is, for choosing a fold that previews it. */
+function jsonHeight(value: unknown): number {
+	const text = jsonSafe(value);
+	return text === undefined ? jsonCount(value) : text.split("\n").length;
+}
+
 function callDuration(audit: FabricAudit): number | undefined {
 	return audit.startedAt !== undefined && audit.endedAt !== undefined ? audit.endedAt - audit.startedAt : undefined;
 }
@@ -564,15 +593,10 @@ function judgmentOutput(audit: FabricAudit, index: number): UiNode | undefined {
 	const head: Span[] = [span("judgment", "muted")];
 	if (backend !== undefined) head.push(span(" · " + backend, "muted"));
 	if (answer.bullets.length > 0) head.push(span(" · " + countLabel(answer.bullets.length, "answer"), "muted"));
-	return node(
-		"section",
-		{
-			propKey: `output:${index}:judgment`,
-			head,
-			role: "omp-fabric.judgment",
-			collapsible: true,
-			collapsed: true,
-		},
+	return disclosure(
+		`output:${index}:judgment`,
+		head,
+		"omp-fabric.judgment",
 		[
 			node("badge", {
 				propKey: `output:${index}:verdict`,
@@ -588,6 +612,7 @@ function judgmentOutput(audit: FabricAudit, index: number): UiNode | undefined {
 				}),
 			),
 		],
+		answer.bullets.length + 1,
 	);
 }
 
@@ -600,6 +625,34 @@ function treeOf(audit: FabricAudit, text: string, index: number): UiNode | undef
 	if (label === "grep") return grepTree(text, `output:${index}:grep`, link);
 	if (label === "find" || label === "ls") return pathTree(text, `output:${index}:paths`, link);
 	return undefined;
+}
+
+/** A fold's body clamp while collapsed: Tern's `auto` preview is 10 lines. */
+const PREVIEW_LINES = 10;
+
+/**
+ * A fold of one block. A long body gets a bare card with a 10-line preview, so
+ * a collapsed fold still shows its head; a short one stays a plain section,
+ * where the preview would repeat the whole body.
+ */
+function disclosure(
+	propKey: string,
+	head: Span[],
+	role: string,
+	children: UiNode[],
+	lines: number,
+	hovercard?: { k: string; p: Record<string, unknown> },
+): UiNode {
+	const long = lines > PREVIEW_LINES;
+	return node(long ? ("card" as const) : ("section" as const), {
+		propKey,
+		head,
+		role,
+		collapsible: true,
+		collapsed: true,
+		...(long ? { preview: "auto" as const, variant: "bare" as const } : {}),
+		...(hovercard === undefined ? {} : { hovercard }),
+	}, children);
 }
 
 /**
@@ -632,42 +685,50 @@ function outputNode(audit: FabricAudit, index: number, fold: boolean): UiNode | 
 	// whole change; the call line names the file and the block stays away.
 	const diff = editDiff(result);
 	if (diff === undefined && cappedDetails(result)) return undefined;
-	const text = diff === undefined ? resultText(result) : undefined;
-	if (diff === undefined && text === undefined) return muted("result not shown");
+	const value = resultValue(result);
+	const text = diff === undefined ? value.text : undefined;
+	const json = diff === undefined ? value.value : undefined;
+	if (diff === undefined && text === undefined && json === undefined) return muted("result not shown");
 	const flat = text?.trim();
 	// "(no output)" is the tool saying it printed nothing: not a block worth folding.
 	if (flat === "" || flat === NO_OUTPUT) return undefined;
 	// A tool whose result a person never reads (a file's text) says so on its line.
 	if (!fold) return undefined;
 	const lines =
-		diff === undefined ? (text ?? "").split("\n").length : diff.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
+		diff !== undefined
+			? diff.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0)
+			: json !== undefined
+				? jsonCount(json)
+				: (text ?? "").split("\n").length;
+	const height = json !== undefined ? jsonHeight(json) : lines;
 	// A grep's matches and a find's paths have a shape the text already carries:
 	// the tree is that shape, and the reader stops parsing lines by eye.
-	const tree = diff === undefined && text !== undefined ? treeOf(audit, text, index) : undefined;
-	return node(
-		"section",
-		{
-			propKey: `output:${index}`,
+	const tree = diff === undefined && json === undefined && text !== undefined ? treeOf(audit, text, index) : undefined;
+	const child =
+		tree ??
+		(json !== undefined
+			? node("json", { propKey: `output:${index}:json`, value: json, open: 1, role: "omp-fabric.output-json" })
+			: diff !== undefined
+				? node("diff", {
+						propKey: `output:${index}:diff`,
+						hunks: diff.hunks,
+						path: diff.path,
+						mode: "auto",
+						role: "omp-fabric.output-diff",
+					})
+				: node("ansi", { propKey: `output:${index}:text`, text: text ?? "", role: "omp-fabric.output-text" }));
+	return disclosure(
+		`output:${index}`,
+		[
 			// Named for its call: a column of bare "output" rows says nothing about
 			// which call each one belongs to.
-			head: [span(callLabel(audit) + " output", "muted"), span(" · " + countLabel(lines, "line"), "muted")],
-			role: "omp-fabric.output",
-			hovercard: text === undefined ? undefined : { k: "ansi", p: { text: cut(text, HOVER_CHARS) } },
-			collapsible: true,
-			collapsed: true,
-		},
-		[
-			tree ??
-				(diff === undefined
-					? node("ansi", { propKey: `output:${index}:text`, text: text ?? "", role: "omp-fabric.output-text" })
-					: node("diff", {
-							propKey: `output:${index}:diff`,
-							hunks: diff.hunks,
-							path: diff.path,
-							mode: "auto",
-							role: "omp-fabric.output-diff",
-						})),
+			span(callLabel(audit) + " output", "muted"),
+			span(" · " + countLabel(lines, json === undefined ? "line" : "item"), "muted"),
 		],
+		"omp-fabric.output",
+		[child],
+		height,
+		text === undefined ? undefined : { k: "ansi", p: { text: cut(text, HOVER_CHARS) } },
 	);
 }
 
@@ -1062,15 +1123,10 @@ const COPY_ACTION = { click: "copy", menu: ["copy"], hold: ["copy"] } as const;
  */
 function programBlock(program: string): UiNode {
 	const lines = program.split("\n").length;
-	return node(
-		"section",
-		{
-			propKey: "program",
-			head: [span("program", "muted"), span(" · " + countLabel(lines, "line"), "muted")],
-			role: "omp-fabric.program",
-			collapsible: true,
-			collapsed: true,
-		},
+	return disclosure(
+		"program",
+		[span("program", "muted"), span(" · " + countLabel(lines, "line"), "muted")],
+		"omp-fabric.program",
 		[
 			node("code", {
 				propKey: "program-code",
@@ -1081,6 +1137,7 @@ function programBlock(program: string): UiNode {
 				title: "Click the code to copy the program",
 			}),
 		],
+		lines,
 	);
 }
 
