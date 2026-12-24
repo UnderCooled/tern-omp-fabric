@@ -24,8 +24,12 @@ end
 tern.command({
 	id = "expand_tools",
 	title = "omp fabric: expand tool output",
+	description = "Send Ctrl+O to the focused omp pane, expanding its tool cards.",
 	icon = "terminal",
 	group = "omp",
+	available = function(cx: WindowCx)
+		return ompPane(cx) ~= nil
+	end,
 	run = function(cx: WindowCx)
 		local pane = ompPane(cx)
 		if not pane then

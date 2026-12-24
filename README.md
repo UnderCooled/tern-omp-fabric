@@ -116,13 +116,13 @@ it per role and suppresses the tool's own hairlines — that is the half only Te
   paths the same way, directories as open nodes. Both cap at 200 rows and say how many were left.
 - An `agents` call that is not a spawn still shows its agent: `status`, `wait`, `ask` and friends put
   the handle on an `agent` row, `list`, `actors`, `models` and `peers` draw one `item` per entry with
-  its state.
+  its state. A call a structured row already represents is not also drawn as a fold of its JSON.
 - A judgment call shows its verdict as a badge — `yes · 93%`, the choice, or the score — with one line
   per answered question and the backend in the fold's head, instead of the JSON envelope.
 - A spawn — `agents.spawn`, `agents.run`, `agents.handoff` — shows the agent it started instead of a
   cut of its brief: the line reads `agents.spawn ExploreRepos · 5.2s`, and the row under it names the runner and
   model, carries the brief's first line, and opens onto the whole brief as markdown. The row's status
-  comes from the handle fabric returned (`running` reads as pending, `completed` as done), falling back
+  comes from the handle fabric returned (`running` reads as running, `completed` as done), falling back
   to the call's own success. The brief is fabric's own 2000-character preview of the `task` argument, so
   a longer assignment is shown up to that cut.
 - Display is per tool. `read` and `write` carry their fact on the call line — `3 lines`, `42 bytes` — and
@@ -156,6 +156,8 @@ it per role and suppresses the tool's own hairlines — that is the half only Te
 - The nested calls are described from fabric's own audit data: a program is as readable as its
   audits. Sessions rendered from a durable trace alone (no rich audits) say `result not retained
   after reload` where omp would show a diff.
+- When fabric's byte cap drops trace operations, the card says `… N calls dropped by fabric` instead
+  of silently shortening the call list.
 - The program's returned value is deliberately not shown, so a program whose answer is not also
   visible through one of its calls (a computed number, a summary it assembled) reads as "no
   output" in this card. `ctrl+o` and the transcript's own text still carry it in an ordinary omp

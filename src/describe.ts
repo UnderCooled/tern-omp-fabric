@@ -36,6 +36,8 @@ export type FabricDetails = {
 	progress?: string;
 	phases?: string[];
 	audits?: FabricAudit[];
+	/** Trace operations the byte cap dropped before rendering; 0 when none. */
+	droppedOperations?: number;
 };
 
 export type DescribeOptions = {
@@ -292,7 +294,29 @@ function callDetail(audit: FabricAudit): string | undefined {
 	const fromProvider =
 		provider === undefined || tool === undefined ? undefined : PROVIDER_DETAILS[provider]?.(tool, args, audit.result);
 	if (fromProvider !== undefined) return fromProvider;
-	for (const key of ["path", "pattern", "query", "ref", "name", "task", "topic", "key", "op", "command"]) {
+	for (const key of [
+		"task",
+		"path",
+		"query",
+		"message",
+		"search",
+		"pattern",
+		"command",
+		"text",
+		"prompt",
+		"question",
+		"input",
+		"content",
+		"expression",
+		"url",
+		"topic",
+		"key",
+		"filter",
+		"name",
+		"q",
+		"ref",
+		"op",
+	]) {
 		const value = args[key];
 		if (key === "command") {
 			const command = commandText(value);
@@ -339,38 +363,57 @@ function callDuration(audit: FabricAudit): number | undefined {
 /** One hunk as Tern's `diff` kind takes it: the two start numbers and the marked lines. */
 type DiffHunk = { oldStart: number; newStart: number; lines: string[] };
 
+/** A numbered diff row: side marker, optional line number and `|`, then text. */
+const DIFF_ROW = /^([+\- ])(\s*\d+)\|(.*)$/s;
+const DIFF_ROW_LEGACY = /^([+\- ])(?:(\s*\d+)\s)?(.*)$/s;
+
 /**
- * omp's edit diff as hunks: ` 1|alpha`, `-2|beta`, `+2|BETA`, one line per row,
- * marker first and the line number after it. A gap in a side's numbering starts a
- * new hunk, which is how a multi-edit diff stays correct.
+ * omp's edit diff as hunks, mirroring its own `parseCompactDiff`: removed rows
+ * carry old numbers, added rows new ones, context rows old ones, and the other
+ * side follows from the running offset. A gap in a side's numbering starts a new
+ * hunk, which is how a multi-edit diff stays correct; a blank or `…` row ends
+ * one. Runs without a change (far anchor lines) are dropped.
  */
 function parseOmpDiff(raw: string): DiffHunk[] | undefined {
 	const hunks: DiffHunk[] = [];
-	let current: DiffHunk | undefined;
-	let oldNext = 0;
-	let newNext = 0;
+	let lines: string[] = [];
+	let changed = false;
+	let oldStart = 1;
+	let newStart = 1;
+	let nextOld = 1;
+	let nextNew = 1;
+	const close = (): void => {
+		if (changed) hunks.push({ oldStart, newStart, lines });
+		lines = [];
+		changed = false;
+	};
 	for (const row of raw.replace(/\r\n?/g, "\n").split("\n")) {
-		const match = /^([ +-])(\d+)\|(.*)$/.exec(row);
+		const match = DIFF_ROW.exec(row) ?? DIFF_ROW_LEGACY.exec(row);
 		if (match === null) {
-			current = undefined;
+			const trimmed = row.trim();
+			if (trimmed === "" || trimmed === "..." || trimmed === "…") close();
 			continue;
 		}
 		const mark = match[1] ?? " ";
-		const num = Number(match[2]);
+		const number = Number.parseInt(match[2] ?? "", 10);
 		const text = match[3] ?? "";
-		const expected = mark === "+" ? newNext : oldNext;
-		if (current === undefined || num !== expected) {
-			current = { oldStart: num, newStart: num, lines: [] };
-			hunks.push(current);
-			oldNext = num;
-			newNext = num;
+		const expected = mark === "+" ? nextNew : nextOld;
+		if (Number.isFinite(number) && number !== expected) {
+			close();
+			nextOld += number - expected;
+			nextNew += number - expected;
 		}
-		current.lines.push(mark === " " ? " " + text : mark + text);
-		if (mark !== "+") oldNext = num + 1;
-		if (mark !== "-") newNext = num + 1;
+		if (lines.length === 0) {
+			oldStart = nextOld;
+			newStart = nextNew;
+		}
+		lines.push(mark + text);
+		if (mark !== "+") nextOld += 1;
+		if (mark !== "-") nextNew += 1;
+		changed ||= mark !== " ";
 	}
-	const changed = hunks.filter((hunk) => hunk.lines.some((line) => line.startsWith("+") || line.startsWith("-")));
-	return changed.length === 0 ? undefined : changed;
+	close();
+	return hunks.length === 0 ? undefined : hunks;
 }
 
 /** Three lines of context on each side, as every diff reader expects. */
@@ -423,7 +466,10 @@ function fileHref(path: string): string | undefined {
 	const trimmed = path.replace(/[\\/]+$/, "");
 	if (trimmed === "") return undefined;
 	const absolute = /^([A-Za-z]:[\\/]|[\\/]{2}|[\\/])/.test(trimmed) ? trimmed : `${process.cwd()}/${trimmed}`;
-	return "file:///" + absolute.replace(/\\/g, "/").replace(/^\/+/, "");
+	const slashed = absolute.replace(/\\/g, "/");
+	// A UNC path's two leading slashes are the URL authority, not a long root.
+	if (slashed.startsWith("//")) return "file:" + slashed;
+	return "file:///" + slashed.replace(/^\/+/, "");
 }
 
 /**
@@ -570,7 +616,12 @@ function outputNode(audit: FabricAudit, index: number, fold: boolean): UiNode | 
 	// fabric caps what it keeps per audit; when the cap hit, say so instead of
 	// pasting a slice of JSON into the fold.
 	if (isRecord(result) && result.fabricTruncated === true) {
-		const size = typeof result.originalChars === "number" ? result.originalChars + " chars" : "too large";
+		const size =
+			typeof result.originalChars === "number"
+				? result.originalChars + " chars"
+				: typeof result.originalBytes === "number"
+					? result.originalBytes + " bytes"
+					: "too large";
 		return muted("result truncated by fabric (" + size + ")");
 	}
 	// A judgment answers with a verdict, not with the JSON envelope it arrived in.
@@ -674,7 +725,7 @@ type SpawnedAgent = {
 	model?: string;
 	thinking?: string;
 	brief: string;
-	status: "pending" | "done" | "failed" | "aborted";
+	status: "pending" | "running" | "done" | "failed" | "aborted";
 };
 
 /** Tern's model dot takes theme tokens, not Fabric's effort levels. */
@@ -694,7 +745,8 @@ const SPAWN_TOOLS = new Set(["spawn", "run", "handoff"]);
 /** Fabric's own run states, in the words an agent row shows. */
 const AGENT_STATUS: Record<string, SpawnedAgent["status"]> = {
 	queued: "pending",
-	running: "pending",
+	in_flight: "running",
+	running: "running",
 	completed: "done",
 	failed: "failed",
 	stopped: "aborted",
@@ -760,17 +812,19 @@ function reportedAgent(audit: FabricAudit): SpawnedAgent | undefined {
 	if (audit.provider?.toLowerCase() !== "agents" || !AGENT_ONE_TOOLS.has(toolLeaf(audit))) return undefined;
 	const handle = audit.result;
 	if (!isRecord(handle)) return undefined;
-	const name = nonEmpty(handle.name) ?? shortId(handle.id);
+	const name = nonEmpty(handle.name) ?? nonEmpty(handle.actorName) ?? shortId(handle.id);
 	if (name === undefined) return undefined;
 	const agent = nonEmpty(handle.runner);
 	const model = nonEmpty(handle.model);
 	const reported = AGENT_STATUS[String(handle.status ?? "").toLowerCase()];
+	const text = typeof handle.text === "string" && handle.text.trim() !== "" ? handle.text : "";
+	const brief = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
 	return {
 		name,
 		...(agent === undefined ? {} : { agent }),
 		...(model === undefined ? {} : { model }),
 		thinking: thinkingTone(handle.thinking),
-		brief: "",
+		brief,
 		status: reported ?? (audit.success === false ? "failed" : "done"),
 	};
 }
@@ -918,14 +972,21 @@ function headFact(display: ToolDisplay, result: unknown): string | undefined {
  */
 function callBlock(audit: FabricAudit, index: number): UiNode[] {
 	const display = TOOL_DISPLAY[callLabel(audit).toLowerCase()] ?? { fold: true };
-	const body = outputNode(audit, index, display.fold);
+	// A call a structured block already represents (a spawn, an agents handle or
+	// list, mesh members) is not also drawn as a fold of its JSON.
 	const spawn = spawnedAgent(audit);
+	const reported = reportedAgent(audit);
+	const listed = agentListNode(audit, index);
+	const members = meshMembersNode(audit, index);
+	const structured = spawn !== undefined || reported !== undefined || listed !== undefined || members !== undefined;
+	const body = structured ? undefined : outputNode(audit, index, display.fold);
 	// A write still running shows what it is about to write, from the arguments.
 	const preview = writePreview(audit, index);
 	const head = callHead(audit);
 	// A capped details was not "no output": it was output nobody can vouch for, and
-	// a spawn or a running write is shown by its own block, not by that marker.
-	if (body === undefined && preview === undefined && !cappedDetails(audit.result) && spawn === undefined) {
+	// a structured block or a running write is shown by its own node, not by that
+	// marker.
+	if (body === undefined && preview === undefined && !structured && !cappedDetails(audit.result)) {
 		const fact = headFact(display, audit.result);
 		head.push(span(" ", "muted"), span(fact ?? NO_OUTPUT, fact === undefined ? "warning strong" : "muted"));
 	}
@@ -966,11 +1027,8 @@ function callBlock(audit: FabricAudit, index: number): UiNode[] {
 	// What the model asked the agent for: one row, whose own fold holds the brief.
 	if (spawn !== undefined) nodes.push(agentNode(spawn, index));
 	// An agents call that did not start a child still reports on one, or lists them.
-	const reported = reportedAgent(audit);
 	if (reported !== undefined) nodes.push(agentNode(reported, index));
-	const listed = agentListNode(audit, index);
 	if (listed !== undefined) nodes.push(listed);
-	const members = meshMembersNode(audit, index);
 	if (members !== undefined) nodes.push(members);
 	if (body !== undefined) nodes.push(body);
 	if (audit.resultTruncated === true) nodes.push(muted("truncated"));
@@ -1130,12 +1188,15 @@ function readDetails(value: unknown): FabricDetails {
 		typeof value.error === "string" ? value.error : typeof trace?.error === "string" ? trace.error : undefined;
 	const success =
 		typeof value.success === "boolean" ? value.success : outcome === undefined ? undefined : outcome === "succeeded";
+	const counts = isRecord(trace?.counts) ? trace.counts : undefined;
+	const droppedOperations = typeof counts?.droppedOperations === "number" ? counts.droppedOperations : undefined;
 	return {
 		...(success !== undefined ? { success } : {}),
 		...(error !== undefined ? { error } : {}),
 		...(typeof value.progress === "string" ? { progress: value.progress } : {}),
 		phases: strings(value.phases) ?? strings(trace?.phases) ?? [],
 		audits: audits ?? operations ?? [],
+		...(droppedOperations !== undefined ? { droppedOperations } : {}),
 	};
 }
 
@@ -1200,6 +1261,9 @@ export function describeFabricResult(
 	const body: UiNode[] = summary === undefined ? [] : [summary];
 	if (program !== "") body.push(programBlock(program));
 	body.push(...callBlocks(audits, phases, options));
+	if (details.droppedOperations !== undefined && details.droppedOperations > 0) {
+		body.push(muted(`… ${countLabel(details.droppedOperations, "call")} dropped by fabric`));
+	}
 	const hint = modelReadHint(contentText(result?.content), audits);
 	if (hint !== undefined) body.push(text([span(hint, "warning")]));
 	if (details.error !== undefined) {

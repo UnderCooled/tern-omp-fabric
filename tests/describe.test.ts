@@ -361,7 +361,7 @@ describe("a spawn shows the agent it started", () => {
 			agent: "omp",
 			model: "anthropic/claude-sonnet-4-5",
 			thinking: "thinkingXhigh",
-			status: "pending",
+			status: "running",
 			collapsible: true,
 			collapsed: true,
 			role: "omp-fabric.agent",
@@ -413,6 +413,12 @@ describe("a spawn shows the agent it started", () => {
 		const view = render({ ...spawnAudit, result: undefined, endedAt: undefined });
 		expect(props(unwrap(agentRows(view)[0], "agent row")).status).toBe("pending");
 		expect(joined(textSpans(callLine(view)))).not.toContain("no output");
+	});
+
+	test("a settled spawn shows the agent row, not a fold of its handle", () => {
+		const view = render(spawnAudit);
+		expect(agentRows(view).length).toBe(1);
+		expect(byKey(view, "output:0")).toBeUndefined();
 	});
 });
 
@@ -529,6 +535,32 @@ describe("an edit answers with a diff", () => {
 		expect(hunks[1]?.lines).toEqual([" z", "-y", "+Y"]);
 	});
 
+	test("a removal followed by an added line at a new number starts a correctly numbered hunk", () => {
+		const view = unwrap(
+			describeFabricResult(
+				{
+					content: [],
+					details: {
+						audits: [
+							{
+								...editAudit,
+								result: { details: { diff: " 1|a\n-2|b\n+3|B" } },
+							},
+						],
+					},
+				},
+				options,
+				fabricCallArgs,
+			),
+			"renumbered view",
+		);
+		const diff = unwrap(byKind(unwrap(byKey(view, "output:0"), "output fold").children(), "diff"), "diff node");
+		expect(props(diff).hunks).toEqual([
+			{ oldStart: 1, newStart: 1, lines: [" a", "-b"] },
+			{ oldStart: 4, newStart: 3, lines: ["+B"] },
+		]);
+	});
+
 	test("without details.diff the two texts still give a diff", () => {
 		const view = unwrap(
 			describeFabricResult(
@@ -626,6 +658,33 @@ describe("an edit answers with a diff", () => {
 		);
 		const path = textSpans(unwrap(withRole(view, "omp-fabric.call")[0], "call line"))[2];
 		expect(path).toEqual({ t: "D:\\repos\\pkg\\src\\a.ts", s: "accent", href: "file:///D:/repos/pkg/src/a.ts" });
+	});
+
+	test("a UNC path keeps its host as the URL authority", () => {
+		const view = unwrap(
+			describeFabricResult(
+				{
+					content: [],
+					details: {
+						audits: [
+							{
+								ref: "omp.read",
+								tool: "read",
+								provider: "omp",
+								args: { path: "\\\\server\\share\\f.ts" },
+								result: "alpha\n",
+								success: true,
+							},
+						],
+					},
+				},
+				options,
+				fabricCallArgs,
+			),
+			"unc view",
+		);
+		const spans = textSpans(unwrap(view.find((node) => props(node).role === "omp-fabric.call"), "call line"));
+		expect(spans[0]).toEqual({ t: "read", s: "strong", href: "file://server/share/f.ts" });
 	});
 
 	test("a read call's whole line opens the file it read", () => {
@@ -750,6 +809,32 @@ describe("trace-only details", () => {
 			"trace error",
 		);
 		expect(joined(textSpans(message))).toContain("ENOENT");
+	});
+
+	test("operations the byte cap dropped are said, not silently lost", () => {
+		const seen = unwrap(
+			describeFabricResult(
+				{
+					content: [],
+					details: {
+						success: true,
+						trace: {
+							outcome: "succeeded",
+							operations: [],
+							counts: { droppedOperations: 3, droppedValues: 0, redactedValues: 0, truncatedValues: 0 },
+						},
+					},
+				},
+				options,
+				fabricCallArgs,
+			),
+			"dropped view",
+		);
+		const notice = unwrap(
+			seen.find((node) => textSpans(node).some((span) => span.t.includes("dropped by fabric"))),
+			"dropped notice",
+		);
+		expect(joined(textSpans(notice))).toBe("… 3 calls dropped by fabric");
 	});
 
 	test("undefined details render the program alone", () => {
@@ -904,37 +989,54 @@ describe("agents calls that are not spawns", () => {
 		);
 	}
 
-	test("status names the agent on a row", () => {
-		const row = unwrap(
-			view({
-				ref: "agents.status",
-				tool: "status",
-				provider: "agents",
-				args: { id: "01a1589d" },
-				result: { id: "01a1589d", name: "ExploreRepos", status: "running", runner: "omp", model: "anthropic/x" },
-				success: true,
-			}).find((node) => node.kind === "agent"),
-			"agent row",
-		);
-		expect(props(row)).toMatchObject({ name: "ExploreRepos", agent: "omp", model: "anthropic/x", status: "pending" });
+test("status names the agent on a row", () => {
+	const seen = view({
+		ref: "agents.status",
+		tool: "status",
+		provider: "agents",
+		args: { id: "01a1589d" },
+		result: { id: "01a1589d", name: "ExploreRepos", status: "running", runner: "omp", model: "anthropic/x" },
+		success: true,
+	});
+	const row = unwrap(seen.find((node) => node.kind === "agent"), "agent row");
+	expect(props(row)).toMatchObject({ name: "ExploreRepos", agent: "omp", model: "anthropic/x", status: "running" });
+	// The handle is the agent row; its JSON is not also drawn as a fold.
+	expect(byKey(seen, "output:0")).toBeUndefined();
+	expect(joined(textSpans(unwrap(seen.find((node) => props(node).role === "omp-fabric.call"), "call line")))).not.toContain(
+		"no output",
+	);
+});
+
+	test("an ask reply rides on the agent row instead of a JSON fold", () => {
+		const seen = view({
+			ref: "agents.ask",
+			tool: "ask",
+			provider: "agents",
+			args: { id: "01a1589d", message: "status?" },
+			result: { id: "01a1589d", actorName: "ExploreRepos", text: "Build is green." },
+			success: true,
+		});
+		const row = unwrap(seen.find((node) => node.kind === "agent"), "agent row");
+		expect(props(row)).toMatchObject({ name: "ExploreRepos", task: "Build is green.", status: "done" });
+		expect(props(unwrap(row.children()[0], "reply")).text).toBe("Build is green.");
+		expect(byKey(seen, "output:0")).toBeUndefined();
 	});
 
 	test("a list draws one item per agent, with its state", () => {
-		const list = unwrap(
-			view({
-				ref: "agents.list",
-				tool: "list",
-				provider: "agents",
-				result: [
-					{ name: "one", status: "completed" },
-					{ name: "two", status: "failed" },
-				],
-				success: true,
-			}).find((node) => node.kind === "list"),
-			"agents list",
-		);
+		const seen = view({
+			ref: "agents.list",
+			tool: "list",
+			provider: "agents",
+			result: [
+				{ name: "one", status: "completed" },
+				{ name: "two", status: "failed" },
+			],
+			success: true,
+		});
+		const list = unwrap(seen.find((node) => node.kind === "list"), "agents list");
 		expect(list.children().map((item) => props(item).label)).toEqual(["one", "two"]);
 		expect(list.children().map((item) => props(item).detail)).toEqual(["done", "failed"]);
+		expect(byKey(seen, "output:0")).toBeUndefined();
 	});
 });
 
