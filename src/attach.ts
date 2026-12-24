@@ -3,6 +3,8 @@
  * listing, registration listener and name lookup can all feed the adapter.
  * Each patch wraps the current method so it composes with omp-fabric's patch.
  */
+import type { UiNode } from "@oh-my-pi/pi-tui";
+import { node } from "./node.js";
 import { describeFabricCall, describeFabricResult, type DescribeOptions, type FabricExecArgs } from "./describe.js";
 
 export const HOOKS_MARK: symbol = Symbol.for("tern-omp-fabric.render.v1");
@@ -24,6 +26,9 @@ const toOptions = ({
 	elapsedMs,
 }: LegacyRenderOptions): DescribeOptions => ({ expanded, isPartial, argsComplete, executionStarted, elapsedMs });
 
+/** The whole body in one Tern frame; the sheet rings the parts by role. */
+const frame = (body: UiNode[]): UiNode[] => [node("col", { propKey: "body", role: "omp-fabric.body" }, body)];
+
 type Definition = Record<string | symbol, unknown> & { name?: unknown };
 type RegisteredTool = { definition?: unknown };
 
@@ -40,7 +45,7 @@ export function attachRenderers(definition: unknown, native: () => boolean): boo
 	let renderResult = typeof target.renderResult === "function" ? target.renderResult : undefined;
 
 	function nativeCall(this: unknown, args: FabricExecArgs | undefined, options: LegacyRenderOptions, theme: unknown) {
-		return native() ? describeFabricCall(args, toOptions(options)) : call?.call(this, args, options, theme);
+		return native() ? frame(describeFabricCall(args, toOptions(options))) : call?.call(this, args, options, theme);
 	}
 
 	function nativeResult(
@@ -51,7 +56,7 @@ export function attachRenderers(definition: unknown, native: () => boolean): boo
 		args?: FabricExecArgs,
 	) {
 		return native()
-			? describeFabricResult(result, toOptions(options), args)
+			? frame(describeFabricResult(result, toOptions(options), args))
 			: renderResult?.call(this, result, options, theme, args);
 	}
 

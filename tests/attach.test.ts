@@ -68,7 +68,7 @@ describe("installFabricNative", () => {
 		const renderCall = fabric.definition.renderCall as (args: unknown, options: unknown) => UiNode[];
 		const view = renderCall(fabricCallArgs, { expanded: false, isPartial: true });
 		expect(isUiNode(view?.[0])).toBe(true);
-		expect(view?.find((node) => node.props().key === "program")?.props().role).toBe("omp-fabric.program");
+		expect(view?.[0]?.children().find((node) => node.props().key === "program")?.props().role).toBe("omp-fabric.program");
 		const renderResult = fabric.definition.renderResult as (
 			result: unknown,
 			options: unknown,
@@ -76,7 +76,8 @@ describe("installFabricNative", () => {
 			args: unknown,
 		) => UiNode[];
 		const result = renderResult({ content: [] }, { isPartial: false }, undefined, fabricCallArgs);
-		expect((result[0]?.props() as Record<string, unknown>).spans).toContainEqual({ t: "✓ Done", s: "success" });
+		const summary = result[0]?.children().find((node) => node.props().key === "summary");
+		expect((summary?.props() as Record<string, unknown>).spans).toContainEqual({ t: "✓ Done", s: "success" });
 
 		expect(installFabricNative(hostApi(), native).ok).toBe(true);
 		expect(FakeRunner.prototype.getAllRegisteredTools).toBe(patchedOnce);
@@ -112,8 +113,8 @@ describe("installFabricNative", () => {
 		const result = (isPartial: boolean) => (definition.renderResult as (...args: unknown[]) => unknown)(
 			{ content: [] }, { isPartial }, undefined, fabricCallArgs,
 		);
-		const hasProgram = (body: unknown) => Array.isArray(body) &&
-			body.some(node => isUiNode(node) && node.props().key === "program");
+	const hasProgram = (body: unknown) => Array.isArray(body) &&
+		body.some(node => isUiNode(node) && node.children().some(kid => isUiNode(kid) && kid.props().key === "program"));
 		expect(hasProgram(call())).toBe(true);
 
 		const callRows = { render: () => ["refreshed call"] };

@@ -1138,6 +1138,7 @@ function programBlock(program: string): UiNode {
 			}),
 		],
 		lines,
+		{ k: "code", p: { text: cut(program, HOVER_CHARS), lang: "typescript", wrap: true } },
 	);
 }
 

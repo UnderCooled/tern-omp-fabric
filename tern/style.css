@@ -28,10 +28,13 @@
 	margin: 4px 0;
 }
 
-/* A call's line: indented a little, with air before its output. */
+/* A call's line: ringed like the program and output, so a bare call (a read,
+   a spawn) reads as its own object instead of the program's tail. */
 [data-role="omp-fabric.call"] {
-	padding-left: 6px;
-	margin-top: 6px;
+	border: 1px solid var(--l1);
+	border-radius: 8px;
+	padding: 4px 10px;
+	margin: 6px 0;
 }
 
 /* A bash call's command: a markdown fence, so Tern draws its language head and Copy
